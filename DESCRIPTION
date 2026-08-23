@@ -23,7 +23,7 @@ Imports:
     ggplot2,
     nlme,
     nlmixr2est (>= 5.0.0),
-    nlmixr2utils (>= 0.2),
+    nlmixr2utils (>= 0.3),
     rxode2 (>= 5.0.0),
     stats,
     utils

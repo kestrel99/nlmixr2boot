@@ -750,6 +750,22 @@ addConfboundsToVar <- function(var, confLower, confUpper, sigdig = 3) {
 #'   temporarily switches to a \code{multisession} plan with that many workers
 #'   for the duration of the bootstrap run.
 #'
+#' @param rxThreads integer, \code{"auto"}, or \code{NULL}; number of rxode2
+#'   OpenMP threads to use per worker while fitting bootstrap replicates.
+#'   When \code{NULL} (default), the current \code{rxode2::getRxThreads()}
+#'   value is used and applied consistently to every worker.  \code{"auto"}
+#'   divides the total core count evenly across the effective number of
+#'   workers.  Whenever more than one worker is involved, \code{workers *
+#'   rxThreads} must not exceed the machine's core count --
+#'   \code{runBootstrap()} aborts with an explanatory error before any
+#'   fitting starts if it would, since each parallel worker is a separate
+#'   process that runs its own independent rxode2 thread pool.  A single
+#'   worker is never subject to this check.  Note this means an existing
+#'   \code{workers > 1} or \code{workers = "auto"} call that does not also
+#'   set \code{rxThreads} may now abort where it previously ran silently
+#'   oversubscribed; set \code{rxThreads} explicitly (e.g. \code{rxThreads =
+#'   1}) to restore the prior behavior.
+#'
 #' @author Vipul Mann, Matthew Fidler
 #' @return A named list with elements:
 #' \describe{
