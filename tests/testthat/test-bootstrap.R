@@ -987,6 +987,164 @@ withr::with_tempdir({
     )
   })
 
+  test_that("runBootstrap: rxThreads is accepted and does not change results shape", {
+    one.cmt <- function() {
+      ini({
+        tka <- 0.45
+        tcl <- 1
+        tv <- 3.45
+        eta.ka ~ 0.6
+        eta.cl ~ 0.3
+        eta.v ~ 0.1
+        add.sd <- 0.7
+      })
+      model({
+        ka <- exp(tka + eta.ka)
+        cl <- exp(tcl + eta.cl)
+        v <- exp(tv + eta.v)
+        linCmt() ~ add(add.sd)
+      })
+    }
+    skip_if_not_installed("rxode2")
+    suppressMessages(suppressWarnings(
+      fit <- nlmixr2(
+        one.cmt,
+        nlmixr2data::theo_sd,
+        est = "focei",
+        control = list(print = 0, eval.max = 10)
+      )
+    ))
+
+    suppressMessages(
+      res <- runBootstrap(
+        fit,
+        nboot = 2,
+        restart = TRUE,
+        workers = 1L,
+        rxThreads = 1L
+      )
+    )
+
+    expect_named(
+      res,
+      c("seed", "results", "summary", "model", "outputDir", "timestamp")
+    )
+
+    lapply(
+      list.files("./", pattern = "^fit_boot_[0-9]+$", full.names = TRUE),
+      function(x) unlink(x, recursive = TRUE, force = TRUE)
+    )
+  })
+
+  test_that("runBootstrap: prints the exact effective workers/rxThreads console numbers", {
+    one.cmt <- function() {
+      ini({
+        tka <- 0.45
+        tcl <- 1
+        tv <- 3.45
+        eta.ka ~ 0.6
+        eta.cl ~ 0.3
+        eta.v ~ 0.1
+        add.sd <- 0.7
+      })
+      model({
+        ka <- exp(tka + eta.ka)
+        cl <- exp(tcl + eta.cl)
+        v <- exp(tv + eta.v)
+        linCmt() ~ add(add.sd)
+      })
+    }
+    skip_if_not_installed("rxode2")
+    suppressMessages(suppressWarnings(
+      fit <- nlmixr2(
+        one.cmt,
+        nlmixr2data::theo_sd,
+        est = "focei",
+        control = list(print = 0, eval.max = 10)
+      )
+    ))
+
+    expect_message(
+      runBootstrap(
+        fit,
+        nboot = 2,
+        restart = TRUE,
+        workers = 1L,
+        rxThreads = 3L
+      ),
+      "threads / worker.*3"
+    )
+
+    # Pins the new banner line this task added in modelBootstrap() itself
+    # (step 6c), as distinct from nlmixr2utils::.withWorkerPlan()'s own
+    # "rxode2 threads / worker : N" status line asserted above.
+    expect_message(
+      runBootstrap(
+        fit,
+        nboot = 2,
+        restart = TRUE,
+        workers = 1L,
+        rxThreads = 3L
+      ),
+      "rxode2 threads\\s*:\\s*3 per worker"
+    )
+
+    lapply(
+      list.files("./", pattern = "^fit_boot_[0-9]+$", full.names = TRUE),
+      function(x) unlink(x, recursive = TRUE, force = TRUE)
+    )
+  })
+
+  test_that("runBootstrap: workers * rxThreads exceeding cores aborts (mocked core count)", {
+    one.cmt <- function() {
+      ini({
+        tka <- 0.45
+        tcl <- 1
+        tv <- 3.45
+        eta.ka ~ 0.6
+        eta.cl ~ 0.3
+        eta.v ~ 0.1
+        add.sd <- 0.7
+      })
+      model({
+        ka <- exp(tka + eta.ka)
+        cl <- exp(tcl + eta.cl)
+        v <- exp(tv + eta.v)
+        linCmt() ~ add(add.sd)
+      })
+    }
+    skip_if_not_installed("rxode2")
+    skip_if_not_installed("future")
+    suppressMessages(suppressWarnings(
+      fit <- nlmixr2(
+        one.cmt,
+        nlmixr2data::theo_sd,
+        est = "focei",
+        control = list(print = 0, eval.max = 10)
+      )
+    ))
+
+    testthat::local_mocked_bindings(
+      .resolveTotalCores = function() 4L,
+      .package = "nlmixr2utils"
+    )
+
+    expect_error(
+      suppressMessages(runBootstrap(
+        fit,
+        nboot = 2,
+        restart = TRUE,
+        workers = 2L,
+        rxThreads = 3L
+      ))
+    )
+
+    lapply(
+      list.files("./", pattern = "^fit_boot_[0-9]+$", full.names = TRUE),
+      function(x) unlink(x, recursive = TRUE, force = TRUE)
+    )
+  })
+
   test_that("runBootstrap writes canonical raw results for downstream reuse", {
     one.cmt <- function() {
       ini({

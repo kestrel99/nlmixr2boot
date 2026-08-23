@@ -750,6 +750,22 @@ addConfboundsToVar <- function(var, confLower, confUpper, sigdig = 3) {
 #'   temporarily switches to a \code{multisession} plan with that many workers
 #'   for the duration of the bootstrap run.
 #'
+#' @param rxThreads integer, \code{"auto"}, or \code{NULL}; number of rxode2
+#'   OpenMP threads to use per worker while fitting bootstrap replicates.
+#'   When \code{NULL} (default), the current \code{rxode2::getRxThreads()}
+#'   value is used and applied consistently to every worker.  \code{"auto"}
+#'   divides the total core count evenly across the effective number of
+#'   workers.  Whenever more than one worker is involved, \code{workers *
+#'   rxThreads} must not exceed the machine's core count --
+#'   \code{runBootstrap()} aborts with an explanatory error before any
+#'   fitting starts if it would, since each parallel worker is a separate
+#'   process that runs its own independent rxode2 thread pool.  A single
+#'   worker is never subject to this check.  Note this means an existing
+#'   \code{workers > 1} or \code{workers = "auto"} call that does not also
+#'   set \code{rxThreads} may now abort where it previously ran silently
+#'   oversubscribed; set \code{rxThreads} explicitly (e.g. \code{rxThreads =
+#'   1}) to restore the prior behavior.
+#'
 #' @author Vipul Mann, Matthew Fidler
 #' @return A named list with elements:
 #' \describe{
@@ -842,7 +858,8 @@ runBootstrap <- function(
   outputDir = NULL,
   updateFit = TRUE,
   returnType = c("model", "fitList", "modelList"),
-  workers = NULL
+  workers = NULL,
+  rxThreads = NULL
 ) {
   stdErrType <- match.arg(stdErrType)
   returnType <- match.arg(returnType)
@@ -879,7 +896,8 @@ runBootstrap <- function(
         restart = restart,
         fitName = fitName,
         outputDir = outputDir,
-        workers = workers
+        workers = workers,
+        rxThreads = rxThreads
       ) # multiple models
 
     modelsList <- resBootstrap[[1]]
@@ -894,7 +912,8 @@ runBootstrap <- function(
         restart = restart,
         fitName = fitName,
         outputDir = outputDir,
-        workers = workers
+        workers = workers,
+        rxThreads = rxThreads
       ) # multiple models
     modelsList <- resBootstrap[[1]]
     fitList <- resBootstrap[[2]]
@@ -1150,7 +1169,8 @@ modelBootstrap <- function(
   restart = FALSE,
   fitName = "fit",
   outputDir = NULL,
-  workers = NULL
+  workers = NULL,
+  rxThreads = NULL
 ) {
   nlmixr2est::assertNlmixrFit(fit)
   if (is.null(fitName)) {
@@ -1212,9 +1232,15 @@ modelBootstrap <- function(
   completed_indices <- as.integer(completed_keys)
 
   # -- Startup banner ---------------------------------------------------------
+  effective_rx_threads <- nlmixr2utils::resolveRxThreads(workers, rxThreads)
   worker_desc <- if (is.null(workers)) {
     # nolint: object_usage_linter.
-    "sequential (using current future::plan())"
+    n_ambient <- nlmixr2utils::.resolveEffectiveWorkers(workers)
+    if (n_ambient <= 1L) {
+      "sequential (using current future::plan())"
+    } else {
+      paste0("parallel (ambient future::plan(), ", n_ambient, " workers)")
+    }
   } else if (identical(workers, "auto")) {
     if (requireNamespace("future", quietly = TRUE)) {
       paste0("parallel, auto (", future::availableCores(omit = 1L), " workers)")
@@ -1241,6 +1267,7 @@ modelBootstrap <- function(
     "i" = "Subjects / sample : {nSampIndiv}",
     "i" = "Stratification    : {if (performStrat) paste0('yes (', stratVar, ')') else 'no'}",
     "i" = "Execution         : {worker_desc}",
+    "i" = "rxode2 threads    : {effective_rx_threads} per worker",
     "i" = "Run directory     : {output_dir}"
   ))
   cli::cli_rule()
@@ -1249,7 +1276,7 @@ modelBootstrap <- function(
   .ctl <- nlmixr2utils::setQuietFastControl(fit$control)
 
   if (length(pending_indices) > 0L) {
-    nlmixr2utils::.withWorkerPlan(workers, {
+    nlmixr2utils::.withWorkerPlan(workers, rxThreads = effective_rx_threads, {
       nlmixr2utils::.plap(
         pending_indices,
         function(orig_idx) {
@@ -1319,6 +1346,7 @@ modelBootstrap <- function(
           fit_cache$put(key, fit_result$fit)
           invisible(NULL)
         },
+        rxThreads = effective_rx_threads,
         .label = function(orig_idx) {
           paste0("replicate ", orig_idx, "/", nboot)
         }

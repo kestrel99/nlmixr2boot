@@ -251,6 +251,65 @@ bootstrap logic unchanged.
 
 ---
 
+### 9b. Controlling rxode2 threads alongside `workers`
+
+Each parallel `workers` process runs its own independent rxode2 OpenMP
+thread pool -- it does not inherit the main session's thread setting.
+Combining `workers > 1` with an unconstrained rxode2 thread count can
+request far more OS threads than the machine actually has. `runBootstrap()`
+checks this before starting whenever more than one worker is involved:
+effective `workers` times effective rxode2 threads per worker must not
+exceed the total physical core count, or the call aborts with an
+explanatory error before any fitting happens. (A single worker is never
+subject to this check.)
+
+```{r rxthreads-guard, error = TRUE}
+parallel::detectCores() # total physical cores on this machine
+
+# Deliberately request more threads than the machine has:
+withr::with_tempdir({
+  tryCatch(
+    runBootstrap(
+      fit,
+      nboot = 2,
+      restart = TRUE,
+      workers = 2L,
+      rxThreads = parallel::detectCores()
+    ),
+    error = function(e) cli::cli_alert_danger(conditionMessage(e))
+  )
+})
+```
+
+Use `rxThreads` to control the per-worker thread count explicitly -- for
+example, `rxThreads = 1` when parallelizing across many `workers`, so each
+worker uses exactly one rxode2 thread and the product stays at or under the
+core count:
+
+```{r rxthreads-explicit, message = FALSE}
+boot_result_mt <- withr::with_tempdir({
+  runBootstrap(
+    fit,
+    nboot      = 4,
+    restart    = TRUE,
+    workers    = 2L,
+    rxThreads  = 1L
+  )
+})
+```
+
+`rxThreads = NULL` (the default) leaves rxode2's thread setting as it
+currently is and applies that same value consistently to every worker;
+`rxThreads = "auto"` divides the total core count evenly across the
+effective number of workers. **Note:** because rxode2's own default thread
+count was never designed with multiple simultaneous workers in mind, an
+existing `workers > 1` (or `workers = "auto"`) call that does not also set
+`rxThreads` may now abort on most multi-core machines, where it previously
+ran silently oversubscribed -- set `rxThreads` explicitly to restore the
+prior behavior.
+
+---
+
 ### 10. Bootstrap diagnostic plot
 
 `bootstrapPlot()` compares the empirical distribution of bootstrap ΔOFV values to a

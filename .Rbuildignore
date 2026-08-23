@@ -4,3 +4,5 @@
 ^LICENSE$
 ^\.positai$
 ^\.claude$
+^planning$
+^\.worktrees$
