@@ -21,6 +21,7 @@ Useful links:
 
 Authors:
 \itemize{
+  \item Justin Wilkins \email{justin.wilkins@occams.com} (\href{https://orcid.org/0000-0002-7099-9396}{ORCID})
   \item Matthew Fidler \email{matthew.fidler@gmail.com} (\href{https://orcid.org/0000-0001-8538-6691}{ORCID})
   \item Vipul Mann \email{vm2583@columbia.edu}
 }

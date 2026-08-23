@@ -20,7 +20,7 @@
   colNames <- colnames(data)
   colNamesLower <- tolower(colNames)
   if ("id" %in% colNamesLower) {
-    uidCol <- colNames[which("id" %in% colNamesLower)]
+    uidCol <- colNames[which(colNamesLower == "id")]
   } else {
     uidCol <- "ID"
   }
@@ -123,7 +123,7 @@
 #' # Normalized covariate (without replacement)
 #' df2 <- bootstrapNormalizedData(d, covarsVec, replace = FALSE)
 bootstrapNormalizedData <- function(data, covarsVec, replace = TRUE) {
-  checkmate::assert_character(covarsVec)
+  checkmate::assertCharacter(covarsVec)
   .normalizedDFs <- lapply(covarsVec, .normalizeDf, data = data)
 
   # final data frame of normalized covariates
@@ -168,7 +168,7 @@ bootstrapNormalizedData <- function(data, covarsVec, replace = TRUE) {
 #' df2 <- bootstrapFoldGen(d, nfold = 5, stratVar = NULL)
 bootstrapFoldGen <- function(data, nfold = 5, stratVar = NULL) {
   # check if data frame
-  checkmate::assert_data_frame(data, min.cols = 7)
+  checkmate::assertDataFrame(data, min.cols = 7)
   # check if user want to stratify on a variable , if not default is on individual
   if (!is.null(stratVar)) {
     checkmate::assertCharacter(stratVar, len = 1, any.missing = FALSE)
@@ -220,7 +220,7 @@ bootstrapFoldGen <- function(data, nfold = 5, stratVar = NULL) {
     ## For each class, balance the fold allocation as far
     ## as possible, then resample the remainder.
     ## The final assignment of folds is also randomized.
-    for (i in 1:seq_along(numInClass)) {
+    for (i in seq_along(numInClass)) {
       ## create a vector of integers from 1:k as many times as possible without
       ## going over the number of samples in the class. Note that if the number
       ## of samples in a class is less than k, nothing is producd here.
@@ -236,12 +236,6 @@ bootstrapFoldGen <- function(data, nfold = 5, stratVar = NULL) {
     foldVector <- seq(along = y)
   }
 
-  out <- split(seq(along = y), foldVector)
-  names(out) <- paste(
-    "Fold",
-    gsub(" ", "0", format(seq(along = out))),
-    sep = ""
-  )
   out <- foldVector
 
   if (!is.null(stratVar)) {
@@ -403,6 +397,108 @@ addConfboundsToVar <- function(var, confLower, confUpper, sigdig = 3) {
   }
 
   do.call(rbind, rows)
+}
+
+#' Translate a bootstrap-derived combined covariance matrix onto the naming
+#' and ordering `nlmixr2est` uses for `fit$cov` (theta names as-is; diagonal
+#' omega terms as `om.<eta>`; off-diagonal omega terms as
+#' `cov.<eta_a>.<eta_b>`), so it can be installed via
+#' `nlmixr2est::setCov()`'s `covList` mechanism.
+#'
+#' That `om.`/`cov.` naming convention is an undocumented internal of
+#' `nlmixr2est` (`.foceiOmegaCovNames()`), and its column order is
+#' method-dependent (FOCEI and SAEM order theta/omega blocks differently).
+#' Rather than reimplementing the pairing rule, this maps bootstrap column
+#' names onto whatever names `fit$cov` already has and reorders to match it
+#' exactly. It never installs a guessed or partially-matched matrix: any
+#' unmapped name, parameter-set mismatch, or non-positive-definite result
+#' causes it to return `NULL` (with an informational message) instead.
+#'
+#' @param fit the nlmixr2 fit object
+#' @param covBoot combined bootstrap covariance matrix, e.g.
+#'   `bootSummary$omega$covMatrix` (theta columns plus non-zero omega
+#'   columns named `eta.X`/`(eta.X,eta.Y)`)
+#' @return the translated covariance matrix (dimnames identical to
+#'   `fit$cov`), or `NULL` if the translation could not be done safely
+#' @noRd
+.bootstrapCovAsFitCov <- function(fit, covBoot) {
+  fitCov <- fit$cov
+  if (!is.matrix(fitCov) || is.null(dimnames(fitCov)[[1L]])) {
+    cli::cli_inform(c(
+      "i" = "No {.field fit$cov} is available; skipping {.fn setCov} registration of the bootstrap covariance."
+    ))
+    return(NULL)
+  }
+  if (!is.matrix(covBoot) || is.null(dimnames(covBoot)[[1L]])) {
+    return(NULL)
+  }
+  fitNames <- dimnames(fitCov)[[1L]]
+  bootNames <- dimnames(covBoot)[[1L]]
+
+  mapped <- vapply(bootNames, function(nm) {
+    if (nm %in% fitNames) {
+      return(nm)
+    }
+    if (grepl("^\\(.*,.*\\)$", nm)) {
+      etas <- strsplit(sub("^\\((.*)\\)$", "\\1", nm), ",", fixed = TRUE)[[
+        1L
+      ]]
+      candidates <- c(
+        paste0("cov.", etas[[1L]], ".", etas[[2L]]),
+        paste0("cov.", etas[[2L]], ".", etas[[1L]])
+      )
+      hit <- candidates[candidates %in% fitNames]
+      if (length(hit) > 0L) {
+        return(hit[[1L]])
+      }
+      return(NA_character_)
+    }
+    omName <- paste0("om.", nm)
+    if (omName %in% fitNames) {
+      return(omName)
+    }
+    NA_character_
+  }, character(1), USE.NAMES = FALSE)
+
+  if (anyNA(mapped) || !setequal(mapped, fitNames)) {
+    cli::cli_inform(c(
+      "i" = "Bootstrap covariance parameters do not match {.field fit$cov} exactly; skipping {.fn setCov} registration."
+    ))
+    return(NULL)
+  }
+
+  covOut <- covBoot
+  dimnames(covOut) <- list(mapped, mapped)
+  covOut <- covOut[fitNames, fitNames, drop = FALSE]
+
+  if (inherits(try(chol(covOut), silent = TRUE), "try-error")) {
+    cli::cli_inform(c(
+      "i" = "Bootstrap covariance is not positive definite; skipping {.fn setCov} registration."
+    ))
+    return(NULL)
+  }
+
+  covOut
+}
+
+#' Register a covariance matrix into `fit$env$covList` under `label`, so
+#' `nlmixr2est::setCov(fit, label)` can switch to it later. Merges with any
+#' existing `covList` rather than replacing it.
+#'
+#' @param fit the nlmixr2 fit object
+#' @param label the `covList` key to register the matrix under
+#' @param covMat the covariance matrix to register
+#' @return invisible `NULL`
+#' @noRd
+.registerBootCovList <- function(fit, label, covMat) {
+  existing <- if (exists("covList", envir = fit$env, inherits = FALSE)) {
+    get("covList", envir = fit$env)
+  } else {
+    list()
+  }
+  existing[[label]] <- covMat
+  assign("covList", existing, envir = fit$env)
+  invisible(NULL)
 }
 
 #' Write bootstrap output files and print a console summary
@@ -627,8 +723,15 @@ addConfboundsToVar <- function(var, confLower, confUpper, sigdig = 3) {
 #'   \code{summary} (augmented \code{parFixedDf}), \code{omegaSummary},
 #'   \code{covMatrix}, \code{corMatrix}, \code{bias} (list with
 #'   \code{parFixed} and \code{omega} elements), \code{nboot}, \code{ci},
-#'   \code{outputDir}, and \code{timestamp}.  Set to \code{FALSE} to leave
-#'   \code{fit} completely unchanged.
+#'   \code{outputDir}, and \code{timestamp}.  When there are enough
+#'   replicates for a well-conditioned covariance estimate relative to the
+#'   number of estimated parameters, the combined bootstrap covariance is
+#'   also registered under \code{fit$env$covList[["boot<nboot>"]]} so
+#'   \code{nlmixr2est::setCov(fit, "boot<nboot>")} can switch the fit's
+#'   active covariance to it; when it cannot be registered safely (too few
+#'   replicates, or a fit with no covariance to align against), this is
+#'   skipped with an informational message rather than failing the run. Set
+#'   \code{updateFit = FALSE} to leave \code{fit} completely unchanged.
 #'
 #' @param returnType this describes the return type
 #'
@@ -707,16 +810,19 @@ addConfboundsToVar <- function(var, confLower, confUpper, sigdig = 3) {
 #'
 #'   runBootstrap(fit, nboot = 10)
 #'
-#'   # Note the boostrap standard error and variance/covariance matrix is retained.
-#'   # If you wish to switch back you can change the covariance matrix by
+#'   # The bootstrap standard errors and covariance/correlation matrices are
+#'   # attached to `fit` for later use (this does not change `fit$cov`,
+#'   # which remains whatever covariance the original fit used):
+#'   fit$bootstrap$summary
+#'   fit$bootstrap$covMatrix
+#'   fit$bootstrap$corMatrix
 #'
-#'   nlmixr2est::setCov(fit, "linFim")
-#'
-#'   # And change it back again
-#'
-#'   nlmixr2est::setCov(fit, "boot10")
-#'
-#'   # This change will affect any simulations with uncertainty in their parameters
+#'   # With enough replicates for a well-conditioned covariance estimate,
+#'   # the bootstrap covariance is also registered so the fit's active
+#'   # covariance can be switched to it:
+#'   if ("boot10" %in% names(fit$env$covList)) {
+#'     nlmixr2est::setCov(fit, "boot10")
+#'   }
 #'
 #'   # You may also do a chi-square diagnostic plot check for the bootstrap with
 #'   bootstrapPlot(fit)
@@ -801,7 +907,12 @@ runBootstrap <- function(
   }
 
   bootSummary <-
-    getBootstrapSummary(modelsList, ci = ci, stdErrType = stdErrType) # aggregate values/summary
+    getBootstrapSummary(
+      modelsList,
+      ci = ci,
+      stdErrType = stdErrType,
+      nSampIndiv = resBootstrap$nSampIndiv
+    ) # aggregate values/summary
 
   nrws <- nrow(bootSummary$parFixedDf$mean)
 
@@ -862,6 +973,24 @@ runBootstrap <- function(
       ),
       envir = fit$env
     )
+
+    # -- Best-effort: register the bootstrap covariance so setCov(fit,
+    # "bootN") can switch to it. This relies on undocumented nlmixr2est
+    # naming internals, so any failure degrades to an informational
+    # message rather than interrupting the bootstrap run.
+    tryCatch(
+      {
+        bootCov <- .bootstrapCovAsFitCov(fit, bootSummary$omega$covMatrix)
+        if (!is.null(bootCov)) {
+          .registerBootCovList(fit, paste0("boot", nboot), bootCov)
+        }
+      },
+      error = function(e) {
+        cli::cli_inform(c(
+          "i" = "Could not register the bootstrap covariance for {.fn setCov}: {conditionMessage(e)}"
+        ))
+      }
+    )
   }
 
   list(
@@ -909,24 +1038,17 @@ sampling <- function(
   performStrat = FALSE,
   stratVar
 ) {
-  checkmate::assert_data_frame(data)
+  checkmate::assertDataFrame(data)
   if (missing(uid_colname)) {
-    # search the dataframe for a column name of 'ID'
-    colNames <- colnames(data)
-    colNamesLower <- tolower(colNames)
-    if ("id" %in% colNames) {
-      uid_colname <- colNames[which("id" %in% colNamesLower)]
-    } else {
-      uid_colname <- "ID"
-    }
+    uid_colname <- .idColumn(data)
   } else {
-    checkmate::assert_character(uid_colname)
+    checkmate::assertCharacter(uid_colname)
   }
 
   if (is.null(nsamp)) {
     nsamp <- length(unique(data[, uid_colname]))
   } else {
-    checkmate::assert_integerish(nsamp, len = 1, any.missing = FALSE, lower = 2)
+    checkmate::assertIntegerish(nsamp, len = 1, any.missing = FALSE, lower = 2)
   }
 
   if (performStrat && missing(stratVar)) {
@@ -934,7 +1056,7 @@ sampling <- function(
     stop("aborting... stratVar not specified", call. = FALSE)
   }
 
-  checkmate::assert_integerish(nsamp, lower = 2, len = 1, any.missing = FALSE)
+  checkmate::assertIntegerish(nsamp, lower = 2, len = 1, any.missing = FALSE)
 
   if (performStrat) {
     stratLevels <-
@@ -954,7 +1076,7 @@ sampling <- function(
 
       uids <- unique(dat[, uid_colname])
       uids_samp <- sample(
-        list(uids),
+        uids,
         size = ceiling(nsamp * unname(tab[x]) / nTab),
         replace = TRUE,
         prob = pvalues
@@ -1043,15 +1165,14 @@ modelBootstrap <- function(
 
   data <- nlme::getData(fit)
 
-  .w <- tolower(names(data)) == "id"
-  uidCol <- names(data)[.w]
+  uidCol <- .idColumn(data)
 
-  checkmate::assert_integerish(nboot, len = 1, any.missing = FALSE, lower = 1)
+  checkmate::assertIntegerish(nboot, len = 1, any.missing = FALSE, lower = 1)
 
   if (missing(nSampIndiv)) {
     nSampIndiv <- length(unique(data[, uidCol]))
   } else {
-    checkmate::assert_integerish(
+    checkmate::assertIntegerish(
       nSampIndiv,
       len = 1,
       any.missing = FALSE,
@@ -1240,7 +1361,8 @@ modelBootstrap <- function(
     fitEnsemble,
     rawResults = raw_results,
     outputDir = output_dir,
-    seed = master_seed
+    seed = master_seed,
+    nSampIndiv = nSampIndiv
   )
 }
 
@@ -1290,12 +1412,7 @@ extractVars <- function(fitlist, id = "method") {
     ) {
       # check if all message strings are empty
       if (id == "message") {
-        prev <- TRUE
-        for (i in length(res)) {
-          status <- (res[[i]] == "") && prev
-          prev <- status
-        }
-        if (status == TRUE) {
+        if (all(unlist(res) == "")) {
           ""
         } else {
           # if non-empty 'message'
@@ -1316,6 +1433,10 @@ extractVars <- function(fitlist, id = "method") {
 #'
 #' @param fitList a list of lists containing information on the multiple bootstrapped models;
 #'   similar to the output of modelsBootstrap() function
+#' @param nSampIndiv number of subjects sampled per bootstrap replicate; only
+#'   required when `stdErrType = "se"`, where it is used to convert the
+#'   bootstrap standard deviation into a standard error of the mean
+#'   (`sd / sqrt(nSampIndiv)`).
 #' @return returns aggregated quantities (mean, median, standard deviation, and variance)
 #'   as a list for all the quantities
 #' @author Vipul Mann, Matthew Fidler
@@ -1323,7 +1444,12 @@ extractVars <- function(fitlist, id = "method") {
 #' @examples
 #' getBootstrapSummary(fitlist)
 #' @noRd
-getBootstrapSummary <- function(fitList, ci = 0.95, stdErrType = "perc") {
+getBootstrapSummary <- function(
+  fitList,
+  ci = 0.95,
+  stdErrType = "perc",
+  nSampIndiv = NULL
+) {
   checkmate::assertNumeric(
     ci,
     len = 1,
@@ -1332,6 +1458,13 @@ getBootstrapSummary <- function(fitList, ci = 0.95, stdErrType = "perc") {
     any.missing = FALSE,
     null.ok = FALSE
   )
+  if (identical(stdErrType, "se")) {
+    checkmate::assertCount(
+      nSampIndiv,
+      positive = TRUE,
+      .var.name = "nSampIndiv"
+    )
+  }
 
   quantLevels <-
     c(0.5, (1 - ci) / 2, 1 - (1 - ci) / 2) # median, (1-ci)/2, 1-(1-ci)/2
@@ -1354,8 +1487,9 @@ getBootstrapSummary <- function(fitList, ci = 0.95, stdErrType = "perc") {
       confUpper <- quants[3, , ]
 
       if (stdErrType != "perc") {
-        confLower <- mn + qnorm(quantLevels[[2]]) * sd
-        confUpper <- mn + qnorm(quantLevels[[3]]) * sd
+        normSe <- if (identical(stdErrType, "se")) sd / sqrt(nSampIndiv) else sd
+        confLower <- mn + qnorm(quantLevels[[2]]) * normSe
+        confUpper <- mn + qnorm(quantLevels[[3]]) * normSe
       }
 
       # computing the covariance and correlation matrices
@@ -1431,8 +1565,8 @@ getBootstrapSummary <- function(fitList, ci = 0.95, stdErrType = "perc") {
         stdDev = sd,
         confLower = confLower,
         confUpper = confUpper,
-        covMatrixCombined = covMatrix,
-        corMatrixCombined = corMatrix
+        covMatrix = covMatrix,
+        corMatrix = corMatrix
       )
     } else if (id == "parFixedDf") {
       # parameter estimates (dataframe)
@@ -1457,8 +1591,9 @@ getBootstrapSummary <- function(fitList, ci = 0.95, stdErrType = "perc") {
       confUpper <- quants[3, , ]
 
       if (stdErrType != "perc") {
-        confLower <- mn + qnorm(quantLevels[[2]]) * sd
-        confUpper <- mn + qnorm(quantLevels[[3]]) * sd
+        normSe <- if (identical(stdErrType, "se")) sd / sqrt(nSampIndiv) else sd
+        confLower <- mn + qnorm(quantLevels[[2]]) * normSe
+        confUpper <- mn + qnorm(quantLevels[[3]]) * normSe
       }
 
       lst <- list(
@@ -1479,12 +1614,12 @@ getBootstrapSummary <- function(fitList, ci = 0.95, stdErrType = "perc") {
   summaryList$nboot <- length(fitList)
   summaryList$warnings <- unique(summaryList$warnings)
   summaryList$message <- unique(summaryList$message)
-  class(summaryList) <- "nlmixr2BoostrapSummary"
+  class(summaryList) <- "nlmixr2BootstrapSummary"
   summaryList
 }
 
 #' @export
-print.nlmixr2BoostrapSummary <- function(x, ..., sigdig = NULL) {
+print.nlmixr2BootstrapSummary <- function(x, ..., sigdig = NULL) {
   if (is.null(sigdig)) {
     if (any(names(x) == "sigdig")) {
       sigdig <- x$sigdig

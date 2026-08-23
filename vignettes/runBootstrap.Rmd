@@ -105,14 +105,17 @@ The most important arguments are:
 | `updateFit` | `TRUE` | Attach results to `fit$bootstrap` |
 | `workers` | `NULL` | Sequential; set > 1 for parallel |
 
-The example below uses `nboot = 5` for speed.  In practice, 200–1 000 replicates are
-typical; 200 is usually sufficient for 95 % CI estimation in well-identified models.
+The example below uses `nboot = 20` for speed -- enough replicates for the
+combined covariance across this model's 4 fixed effects and 3 diagonal OMEGA
+terms (7 parameters total) to be full rank, which the covariance-activation
+example in Section 4 needs.  In practice, 200–1 000 replicates are typical;
+200 is usually sufficient for 95 % CI estimation in well-identified models.
 
 ```{r bootstrap, message = FALSE}
 boot_result <- withr::with_tempdir({
   runBootstrap(
     fit,
-    nboot      = 5,
+    nboot      = 20,
     ci         = 0.95,
     restart    = TRUE,
     workers    = 1L
@@ -165,11 +168,23 @@ the life of the `fit` object in your session.  Common components include the boo
 summary table, omega confidence intervals, empirical covariance and correlation
 matrices, bias summaries, and metadata such as `nboot`, `ci`, and `outputDir`.
 
-The bootstrap covariance matrix stored in `fit$bootstrap$covMatrix` can be activated
-as the fit's working covariance matrix (used in simulations with parameter uncertainty)
-via `nlmixr2est::setCov()`.  For example, after a run with `nboot = 5`, the
-bootstrap-derived covariance can be selected with `"boot5"`, and the original FOCE-I
-covariance can be restored with `"linFim"`.
+The bootstrap covariance matrix stored in `fit$bootstrap$covMatrix` can also be
+activated as the fit's working covariance matrix (used in simulations with parameter
+uncertainty) via `nlmixr2est::setCov()` -- but only when there were enough replicates
+for a full-rank covariance estimate.  When that succeeds, `runBootstrap()` registers
+it under `fit$env$covList[["boot<nboot>"]]`:
+
+```{r setcov}
+"boot20" %in% names(fit$env$covList)
+
+fit$covMethod # the fit's original covariance method, e.g. "r,s" for FOCE-I
+
+nlmixr2est::setCov(fit, "boot20")
+fit$covMethod
+```
+
+The fit's covariance can be switched back to its original method at any time with
+`nlmixr2est::setCov(fit, <original method>)`.
 
 ---
 

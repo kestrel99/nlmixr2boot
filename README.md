@@ -112,8 +112,12 @@ Compared with `bootstrapFit()` in `nlmixr2extra`, `runBootstrap()`:
 One important practical consequence is that `nlmixr2boot` does not
 automatically replace the active covariance method on the original fit.
 Instead, the bootstrap covariance and correlation matrices are stored in
-`fit$bootstrap`, so you can inspect or activate them later without the
-bootstrap run mutating the rest of the fit summary in place.
+`fit$bootstrap`, so you can inspect them without the bootstrap run mutating
+the rest of the fit summary in place. When enough replicates were fit
+relative to the number of estimated parameters, `runBootstrap()` also
+registers the bootstrap covariance under `fit$env$covList[["boot<nboot>"]]`,
+so it can be activated as the fit's working covariance with
+`nlmixr2est::setCov(fit, "boot<nboot>")`.
 
 For a worked example, see:
 `vignette("runBootstrap", package = "nlmixr2boot")`.

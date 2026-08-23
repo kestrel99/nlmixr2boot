@@ -78,8 +78,15 @@ list element without modifying any pre-existing slots.  The list contains:
 \code{summary} (augmented \code{parFixedDf}), \code{omegaSummary},
 \code{covMatrix}, \code{corMatrix}, \code{bias} (list with
 \code{parFixed} and \code{omega} elements), \code{nboot}, \code{ci},
-\code{outputDir}, and \code{timestamp}.  Set to \code{FALSE} to leave
-\code{fit} completely unchanged.}
+\code{outputDir}, and \code{timestamp}.  When there are enough
+replicates for a well-conditioned covariance estimate relative to the
+number of estimated parameters, the combined bootstrap covariance is
+also registered under \code{fit$env$covList[["boot<nboot>"]]} so
+\code{nlmixr2est::setCov(fit, "boot<nboot>")} can switch the fit's
+active covariance to it; when it cannot be registered safely (too few
+replicates, or a fit with no covariance to align against), this is
+skipped with an informational message rather than failing the run. Set
+\code{updateFit = FALSE} to leave \code{fit} completely unchanged.}
 
 \item{returnType}{this describes the return type
 \itemize{
@@ -160,16 +167,19 @@ withr::with_tempdir({ # Run example in temp dir
 
   runBootstrap(fit, nboot = 10)
 
-  # Note the boostrap standard error and variance/covariance matrix is retained.
-  # If you wish to switch back you can change the covariance matrix by
+  # The bootstrap standard errors and covariance/correlation matrices are
+  # attached to `fit` for later use (this does not change `fit$cov`,
+  # which remains whatever covariance the original fit used):
+  fit$bootstrap$summary
+  fit$bootstrap$covMatrix
+  fit$bootstrap$corMatrix
 
-  nlmixr2est::setCov(fit, "linFim")
-
-  # And change it back again
-
-  nlmixr2est::setCov(fit, "boot10")
-
-  # This change will affect any simulations with uncertainty in their parameters
+  # With enough replicates for a well-conditioned covariance estimate,
+  # the bootstrap covariance is also registered so the fit's active
+  # covariance can be switched to it:
+  if ("boot10" \%in\% names(fit$env$covList)) {
+    nlmixr2est::setCov(fit, "boot10")
+  }
 
   # You may also do a chi-square diagnostic plot check for the bootstrap with
   bootstrapPlot(fit)
