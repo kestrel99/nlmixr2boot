@@ -842,7 +842,8 @@ runBootstrap <- function(
   outputDir = NULL,
   updateFit = TRUE,
   returnType = c("model", "fitList", "modelList"),
-  workers = NULL
+  workers = NULL,
+  rxThreads = NULL
 ) {
   stdErrType <- match.arg(stdErrType)
   returnType <- match.arg(returnType)
@@ -879,7 +880,8 @@ runBootstrap <- function(
         restart = restart,
         fitName = fitName,
         outputDir = outputDir,
-        workers = workers
+        workers = workers,
+        rxThreads = rxThreads
       ) # multiple models
 
     modelsList <- resBootstrap[[1]]
@@ -894,7 +896,8 @@ runBootstrap <- function(
         restart = restart,
         fitName = fitName,
         outputDir = outputDir,
-        workers = workers
+        workers = workers,
+        rxThreads = rxThreads
       ) # multiple models
     modelsList <- resBootstrap[[1]]
     fitList <- resBootstrap[[2]]
@@ -1150,7 +1153,8 @@ modelBootstrap <- function(
   restart = FALSE,
   fitName = "fit",
   outputDir = NULL,
-  workers = NULL
+  workers = NULL,
+  rxThreads = NULL
 ) {
   nlmixr2est::assertNlmixrFit(fit)
   if (is.null(fitName)) {
@@ -1212,9 +1216,15 @@ modelBootstrap <- function(
   completed_indices <- as.integer(completed_keys)
 
   # -- Startup banner ---------------------------------------------------------
+  effective_rx_threads <- nlmixr2utils::resolveRxThreads(workers, rxThreads)
   worker_desc <- if (is.null(workers)) {
     # nolint: object_usage_linter.
-    "sequential (using current future::plan())"
+    n_ambient <- nlmixr2utils::.resolveEffectiveWorkers(workers)
+    if (n_ambient <= 1L) {
+      "sequential (using current future::plan())"
+    } else {
+      paste0("parallel (ambient future::plan(), ", n_ambient, " workers)")
+    }
   } else if (identical(workers, "auto")) {
     if (requireNamespace("future", quietly = TRUE)) {
       paste0("parallel, auto (", future::availableCores(omit = 1L), " workers)")
@@ -1241,6 +1251,7 @@ modelBootstrap <- function(
     "i" = "Subjects / sample : {nSampIndiv}",
     "i" = "Stratification    : {if (performStrat) paste0('yes (', stratVar, ')') else 'no'}",
     "i" = "Execution         : {worker_desc}",
+    "i" = "rxode2 threads    : {effective_rx_threads} per worker",
     "i" = "Run directory     : {output_dir}"
   ))
   cli::cli_rule()
@@ -1249,7 +1260,7 @@ modelBootstrap <- function(
   .ctl <- nlmixr2utils::setQuietFastControl(fit$control)
 
   if (length(pending_indices) > 0L) {
-    nlmixr2utils::.withWorkerPlan(workers, {
+    nlmixr2utils::.withWorkerPlan(workers, rxThreads = effective_rx_threads, {
       nlmixr2utils::.plap(
         pending_indices,
         function(orig_idx) {
@@ -1319,6 +1330,7 @@ modelBootstrap <- function(
           fit_cache$put(key, fit_result$fit)
           invisible(NULL)
         },
+        rxThreads = effective_rx_threads,
         .label = function(orig_idx) {
           paste0("replicate ", orig_idx, "/", nboot)
         }
