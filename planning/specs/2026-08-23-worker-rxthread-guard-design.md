@@ -5,11 +5,12 @@ Status: Approved for planning
 
 ## Problem
 
-`runBootstrap()`'s `workers` argument parallelizes bootstrap replicates across
-separate R processes via `future::multisession` (through
-`nlmixr2utils::.withWorkerPlan()` / `.plap()`). Independently, `rxode2` uses
-its own OpenMP thread pool to solve the ODE system inside each model fit,
-controlled globally per-process via `rxode2::setRxThreads()` /
+`runBootstrap()` (`nlmixr2boot`) and `runSCM()` (`nlmixr2scm`) both have a
+`workers` argument that parallelizes model refits across separate R
+processes via `future::multisession` (through the shared
+`nlmixr2utils::.withWorkerPlan()` / `.plap()` helpers). Independently,
+`rxode2` uses its own OpenMP thread pool to solve the ODE system inside each
+model fit, controlled globally per-process via `rxode2::setRxThreads()` /
 `rxode2::getRxThreads()` (default at package load: 50% of that process's
 logical cores).
 
@@ -18,18 +19,18 @@ These two axes of parallelism are currently uncoordinated:
 - Each `future::multisession` worker is a fresh R process that independently
   initializes its own rxode2 thread pool to rxode2's own default — it does
   not inherit the main session's `setRxThreads()` state.
-- `runBootstrap(workers = N)` has no visibility into, or control over, how
-  many rxode2 threads each of those N worker processes will use.
+- `workers = N` has no visibility into, or control over, how many rxode2
+  threads each of those N worker processes will use.
 
 The result: `workers = N` combined with an unconstrained rxode2 thread count
 per worker can request `N * rxThreadsPerWorker` OS threads, which can
 substantially exceed the machine's actual core count — oversubscription that
 degrades performance unpredictably rather than failing clearly.
 
-The risk is not limited to `runBootstrap(workers = N)`: a user who has
-already configured their own parallel `future::plan()` before calling
-`runBootstrap(workers = NULL)` (the default, which inherits the ambient
-plan) faces the identical risk.
+The risk is not limited to an explicit `workers = N` argument: a user who
+has already configured their own parallel `future::plan()` before calling
+`runBootstrap(workers = NULL)` / `runSCM(workers = NULL)` (the default,
+which inherits the ambient plan) faces the identical risk.
 
 ## Goals
 
@@ -37,11 +38,12 @@ plan) faces the identical risk.
    threads per worker would request more OS threads than the machine has,
    and stop with a clear, actionable error before any fitting starts.
 2. Detection must account for an ambient `future::plan()` set by the user
-   before calling `runBootstrap()`, not just an explicit `workers=` argument.
+   before calling `runBootstrap()`/`runSCM()`, not just an explicit
+   `workers=` argument.
 3. Give the user explicit, independent control over both axes: how many
    parallel workers, and how many rxode2 threads each worker uses.
 4. Always surface the resolved worker count and rxode2-thread-per-worker
-   count as console output when a bootstrap run starts, regardless of
+   count as console output when a bootstrap or SCM run starts, regardless of
    whether the guard fires.
 5. Never leave global process state (the `future::plan()`, the main
    session's rxode2 thread count) mutated after the call returns.
@@ -52,19 +54,28 @@ plan) faces the identical risk.
   the user hasn't specified one — the guard hard-stops instead (explicit
   control over auto-magic, confirmed with the user).
 - No change to how rxode2 threads are chosen *within* a single sequential
-  (non-parallel-worker) `runBootstrap()` call beyond making that count
-  visible/overridable — sequential runs already only ever use one process's
-  worth of rxode2 threads, so there's no oversubscription risk to guard
-  against there, only the desire to give the user explicit control.
+  (non-parallel-worker) `runBootstrap()`/`runSCM()` call beyond making that
+  count visible/overridable — sequential runs already only ever use one
+  process's worth of rxode2 threads, so there's no oversubscription risk to
+  guard against there, only the desire to give the user explicit control.
 
 ## Scope / location
 
 This is implemented in the shared `nlmixr2utils` helpers so
 `nlmixr2boot`, `nlmixr2sir`, `nlmixr2llp`, and `nlmixr2scm` — all of which
 use `.withWorkerPlan()` / `.plap()` for the same worker-parallel pattern —
-get the same protection. `nlmixr2boot` is the consumer that exposes the new
-`rxThreads` argument on its own public API (`runBootstrap()`) and threads it
-through.
+get the same protection automatically at the guard/propagation level.
+
+Two consumer packages are in scope for today's change, exposing the new
+`rxThreads` argument on their own public API and threading it through:
+
+- `nlmixr2boot::runBootstrap()` (and its internal `modelBootstrap()`).
+- `nlmixr2scm::runSCM()`.
+
+`nlmixr2sir` and `nlmixr2llp` are not touched in this round — they inherit
+the underlying guard/propagation behavior for free the next time someone
+adds a `rxThreads` argument to their own `workers`-taking entry points, but
+that's out of scope here since neither was named as a target.
 
 ## API changes
 
@@ -164,6 +175,26 @@ New `rxThreads = NULL` parameter on both (same position/family as
 Passed straight through to `nlmixr2utils::resolveRxThreads()` and on to
 `.withWorkerPlan()` / `.plap()`.
 
+### `nlmixr2scm::runSCM()`
+
+Same addition, same semantics: new `rxThreads = NULL` parameter, documented
+identically (mirrors `runSCM()`'s existing `@param workers` doc block).
+`nlmixr2scm`'s structure differs from `nlmixr2boot`'s in *where* the two
+`nlmixr2utils` calls happen — `runSCM()` itself calls
+`nlmixr2utils::.withWorkerPlan(workers, { ... })` directly (wrapping calls to
+`forwardSearch()` / `backwardSearch()`), while the matching
+`nlmixr2utils::.plap()` call lives several levels deeper, inside the
+internal `@noRd` helper `.fitCandidatePairs()` (called from
+`forwardSearch()`/`backwardSearch()`), not in `runSCM()` itself. Both call
+sites need the same already-resolved `effectiveRxThreads` value, so
+`rxThreads` must be threaded as a parameter through `forwardSearch()` and
+`backwardSearch()` down to `.fitCandidatePairs()`, the same way `workers`
+already is *not* threaded that way today (today, `workers` is only consumed
+once, at the top, by `.withWorkerPlan()` — `.fitCandidatePairs()`'s
+`.plap()` call currently passes no `rxThreads`/thread-related argument at
+all). This is a wider diff in `nlmixr2scm` than in `nlmixr2boot`, but the
+same resolve-once-pass-twice pattern.
+
 ## Data flow
 
 ```
@@ -176,6 +207,18 @@ runBootstrap(workers=, rxThreads=)
            pending_indices, FUN, rxThreads = effectiveRxThreads, .label = ...
          )
        })
+```
+
+```
+runSCM(workers=, rxThreads=)
+  effectiveRxThreads <- nlmixr2utils::resolveRxThreads(workers, rxThreads)
+  nlmixr2utils::.withWorkerPlan(workers, rxThreads = effectiveRxThreads, {
+    forwardSearch(..., rxThreads = effectiveRxThreads)
+      -> .fitCandidatePairs(..., rxThreads = effectiveRxThreads)
+           -> nlmixr2utils::.plap(seq_len(nrow(pairs)), FUN, rxThreads = effectiveRxThreads)
+    backwardSearch(..., rxThreads = effectiveRxThreads)   # same pattern
+      -> .fitCandidatePairs(..., rxThreads = effectiveRxThreads)
+  })
 ```
 
 `.withWorkerPlan()` re-derives `effectiveWorkers`/`effectiveRxThreads`
@@ -237,6 +280,21 @@ arguments themselves, keeping `.withWorkerPlan()` usable standalone.
   matching the existing style already used in this suite for `cli`-based
   output where relevant).
 
+`nlmixr2scm` (new/updated tests in `tests/testthat/test-scm.R`):
+
+- Same guard-fires / guard-does-not-fire / console-output checks as
+  `nlmixr2boot`'s, applied to `runSCM(workers=, rxThreads=)` instead of
+  `runBootstrap()`.
+- `rxThreads` propagation reaches `.fitCandidatePairs()`'s `.plap()` call for
+  *both* the forward and backward search paths (`searchType = "forward"` and
+  `"backward"`), since `rxThreads` has to be threaded through two separate
+  call chains (`forwardSearch()` and `backwardSearch()`), not one — this is
+  the case most likely to be missed if the parameter is added to
+  `forwardSearch()` but the mirrored change to `backwardSearch()` is
+  forgotten.
+- `runSCM(workers = 1L, rxThreads = 1L, ...)` still runs successfully
+  (regression check against the existing sequential path).
+
 ## Documentation updates
 
 - `nlmixr2boot::runBootstrap()` roxygen: new `@param rxThreads` matching
@@ -254,16 +312,26 @@ arguments themselves, keeping `.withWorkerPlan()` usable standalone.
 - README.md: not expected to need changes (it doesn't currently document
   `workers` in detail either) — confirm during implementation and update
   only if the "Basic Use" section's parallel-relevant claims become stale.
+- `nlmixr2scm::runSCM()` roxygen: new `@param rxThreads` matching
+  `@param workers`'s existing documentation style (see
+  `R/scm.R` lines 123–127 for the `workers` doc block to mirror).
+- `nlmixr2scm` `NEWS.md` / `DESCRIPTION` version bump (next version after
+  the current 0.3). Unlike `nlmixr2boot`, `nlmixr2scm`'s `DESCRIPTION`
+  currently depends on plain `nlmixr2utils` with no version floor at all —
+  add `nlmixr2utils (>= <new version>)` at the same time, both because the
+  new exports require it and for consistency with `nlmixr2boot`'s existing
+  practice of pinning a floor.
 
 ## Open risk / dependency note
 
 This plan assumes `nlmixr2utils`'s repository at
 `C:\Users\justin\Documents\GitHub\nlmixr2utils` is the one actually released
-to whatever registry `nlmixr2boot` installs from (per `DESCRIPTION`,
-`nlmixr2boot` currently depends on `nlmixr2utils (>= 0.2)` and both are
+to whatever registry `nlmixr2boot` and `nlmixr2scm` install from (per
+`DESCRIPTION`, `nlmixr2boot` currently depends on `nlmixr2utils (>= 0.2)`,
+`nlmixr2scm` depends on unpinned `nlmixr2utils`, and all three are
 presumably installed from local/GitHub sources in this development
 environment, not CRAN). Implementation must confirm the local
-`nlmixr2utils` checkout is what `nlmixr2boot`'s tests actually load
-(`devtools::load_all()` on `nlmixr2boot` alone will use whatever
-`nlmixr2utils` is installed in the library, not necessarily this local
-checkout) before relying on the new exports being visible.
+`nlmixr2utils` checkout is what `nlmixr2boot`'s and `nlmixr2scm`'s tests
+actually load (`devtools::load_all()` on either package alone will use
+whatever `nlmixr2utils` is installed in the library, not necessarily this
+local checkout) before relying on the new exports being visible.
