@@ -1075,6 +1075,20 @@ withr::with_tempdir({
       "threads / worker.*3"
     )
 
+    # Pins the new banner line this task added in modelBootstrap() itself
+    # (step 6c), as distinct from nlmixr2utils::.withWorkerPlan()'s own
+    # "rxode2 threads / worker : N" status line asserted above.
+    expect_message(
+      runBootstrap(
+        fit,
+        nboot = 2,
+        restart = TRUE,
+        workers = 1L,
+        rxThreads = 3L
+      ),
+      "rxode2 threads\\s*:\\s*3 per worker"
+    )
+
     lapply(
       list.files("./", pattern = "^fit_boot_[0-9]+$", full.names = TRUE),
       function(x) unlink(x, recursive = TRUE, force = TRUE)
