@@ -1,5 +1,5 @@
 ---
-title: "A Realistic Example: Bootstrapping a Myelosuppression Model"
+title: "Bootstrapping the Myelosuppression Model"
 output: rmarkdown::html_vignette
 vignette: >
   %\VignetteIndexEntry{A Realistic Example: Bootstrapping a Myelosuppression Model}
@@ -20,13 +20,13 @@ knitr::opts_chunk$set(
 
 The [Nonparametric Bootstrap with `runBootstrap()`](runBootstrap.html) vignette
 introduces the mechanics of `runBootstrap()` using a small, fast-fitting
-one-compartment PK model. This vignette works through a more demanding, realistic
+one-compartment PK model. This one illustrates a more demanding, realistic
 example: the Friberg semi-mechanistic myelosuppression model (Friberg et al. 2002),
 which couples a two-compartment PK model to a five-compartment transit chain
 describing drug-induced neutropenia. It has more subjects, more fixed and random
-effects, and a stiffer ODE system than the introductory example -- exactly the kind
-of model where bootstrap replicates are expensive enough that parallel execution
-stops being a convenience and becomes a necessity.
+effects, and a stiffer ODE system than the introductory example. This is precisely the kind
+of model in which bootstrap replicates are expensive enough that parallel execution
+starts being genuinely useful.
 
 This is the same model used in the
 [Friberg myelosuppression vignette](https://nlmixr2.org/articles/wbc.html) on the
@@ -46,15 +46,15 @@ library(nlmixr2boot)
 `wbcSim` contains simulated paclitaxel PK and circulating neutrophil counts for 45
 subjects, dosed by infusion. Individual clearance and volume covariates (`CLI`,
 `V1I`, `V2I`) are included directly in the dataset, so the PK side of the model is
-fixed to per-subject values rather than estimated:
+fixed to individual empirical Bayes estimates rather than being estimated.
 
 ```{r data}
 data(wbcSim)
 str(wbcSim)
 ```
 
-The PD side follows the classic Friberg structure: a proliferating compartment
-(`prol`) feeds a chain of three transit compartments (`tr1`-`tr3`) before reaching
+The model includes a proliferating compartment
+(`prol`) that feeds a chain of three transit compartments (`tr1`-`tr3`) before reaching
 the circulating pool (`circ`), with a feedback term (`FDBK`) that lets the
 circulating count regulate proliferation, and a drug effect (`EDRUG`) that
 inhibits it:
@@ -114,9 +114,9 @@ wbc <- function() {
 
 ## 2. Fit the base model
 
-Unlike the single-compartment example, this fit takes real time -- typically a few
+Unlike the single-compartment example, this fit takes a bit of time, typically a few
 minutes, dominated by the covariance step on a seven-state ODE system evaluated
-across 45 subjects:
+across 45 subjects. We're going to use FOCEI.
 
 ```{r fit, message = FALSE, results = "hide"}
 fit <- nlmixr2(
@@ -165,7 +165,7 @@ boot_result$summary[, c(
 ```
 
 Fifteen replicates is enough to demonstrate that the pipeline runs correctly on a
-realistic, multi-compartment PD model, but it is far too few for production
+realistic, multi-compartment PD model, but it is obviously far too few for production
 inference -- the confidence intervals above are wide and unstable. See
 [Choosing `nboot` and `stdErrType`](runBootstrap.html#choosing-nboot-and-stderrtype)
 in the main vignette before using bootstrap results from a real analysis.
