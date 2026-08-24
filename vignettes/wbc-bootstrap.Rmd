@@ -2,7 +2,7 @@
 title: "Bootstrapping the Myelosuppression Model"
 output: rmarkdown::html_vignette
 vignette: >
-  %\VignetteIndexEntry{A Realistic Example: Bootstrapping a Myelosuppression Model}
+  %\VignetteIndexEntry{Bootstrapping a Myelosuppression Model}
   %\VignetteEngine{knitr::rmarkdown}
   %\VignetteEncoding{UTF-8}
 ---
