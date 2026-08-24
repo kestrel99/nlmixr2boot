@@ -1,0 +1,182 @@
+---
+title: "A Realistic Example: Bootstrapping a Myelosuppression Model"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{A Realistic Example: Bootstrapping a Myelosuppression Model}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment = "#>",
+  fig.width = 7,
+  fig.height = 5
+)
+```
+
+## Introduction
+
+The [Nonparametric Bootstrap with `runBootstrap()`](runBootstrap.html) vignette
+introduces the mechanics of `runBootstrap()` using a small, fast-fitting
+one-compartment PK model. This vignette works through a more demanding, realistic
+example: the Friberg semi-mechanistic myelosuppression model (Friberg et al. 2002),
+which couples a two-compartment PK model to a five-compartment transit chain
+describing drug-induced neutropenia. It has more subjects, more fixed and random
+effects, and a stiffer ODE system than the introductory example -- exactly the kind
+of model where bootstrap replicates are expensive enough that parallel execution
+stops being a convenience and becomes a necessity.
+
+This is the same model used in the
+[Friberg myelosuppression vignette](https://nlmixr2.org/articles/wbc.html) on the
+`nlmixr2` documentation site, adapted here to use the `wbcSim` dataset bundled with
+`nlmixr2data` so the example is fully self-contained.
+
+```{r packages, message = FALSE}
+library(nlmixr2data)
+library(nlmixr2utils)
+library(nlmixr2boot)
+```
+
+---
+
+## 1. The model
+
+`wbcSim` contains simulated paclitaxel PK and circulating neutrophil counts for 45
+subjects, dosed by infusion. Individual clearance and volume covariates (`CLI`,
+`V1I`, `V2I`) are included directly in the dataset, so the PK side of the model is
+fixed to per-subject values rather than estimated:
+
+```{r data}
+data(wbcSim)
+str(wbcSim)
+```
+
+The PD side follows the classic Friberg structure: a proliferating compartment
+(`prol`) feeds a chain of three transit compartments (`tr1`-`tr3`) before reaching
+the circulating pool (`circ`), with a feedback term (`FDBK`) that lets the
+circulating count regulate proliferation, and a drug effect (`EDRUG`) that
+inhibits it:
+
+```{r model}
+wbc <- function() {
+  ini({
+    log_CIRC0 <- log(7.21)
+    log_MTT <- log(124)
+    log_SLOPU <- log(28.9)
+    log_GAMMA <- log(0.239)
+    eta.CIRC0 ~ .1
+    eta.MTT ~ .03
+    eta.SLOPU ~ .2
+    prop.err <- 10
+  })
+  model({
+    CIRC0 <- exp(log_CIRC0 + eta.CIRC0)
+    MTT <- exp(log_MTT + eta.MTT)
+    SLOPU <- exp(log_SLOPU + eta.SLOPU)
+    GAMMA <- exp(log_GAMMA)
+
+    CL <- CLI
+    V1 <- V1I
+    V2 <- V2I
+    Q <- 204
+
+    CONC <- centr / V1
+
+    NN <- 3
+    KTR <- (NN + 1) / MTT
+    EDRUG <- 1 - SLOPU * CONC
+    FDBK <- (CIRC0 / circ)^GAMMA
+
+    CIRC <- circ
+
+    prol(0) <- CIRC0
+    tr1(0) <- CIRC0
+    tr2(0) <- CIRC0
+    tr3(0) <- CIRC0
+    circ(0) <- CIRC0
+
+    d/dt(centr) <- periph * Q / V2 - centr * (CL / V1 + Q / V1)
+    d/dt(periph) <- centr * Q / V1 - periph * Q / V2
+    d/dt(prol) <- KTR * prol * EDRUG * FDBK - KTR * prol
+    d/dt(tr1) <- KTR * prol - KTR * tr1
+    d/dt(tr2) <- KTR * tr1 - KTR * tr2
+    d/dt(tr3) <- KTR * tr2 - KTR * tr3
+    d/dt(circ) <- KTR * tr3 - KTR * circ
+
+    CIRC ~ prop(prop.err)
+  })
+}
+```
+
+---
+
+## 2. Fit the base model
+
+Unlike the single-compartment example, this fit takes real time -- typically a few
+minutes, dominated by the covariance step on a seven-state ODE system evaluated
+across 45 subjects:
+
+```{r fit, message = FALSE, results = "hide"}
+fit <- nlmixr2(
+  wbc,
+  data    = wbcSim,
+  est     = "focei",
+  control = list(print = 0L)
+)
+```
+
+```{r fit-summary}
+fit$parFixedDf
+```
+
+---
+
+## 3. Bootstrap in parallel
+
+Because each replicate refit of this model is expensive, running the bootstrap
+sequentially would take a long time even for a modest number of replicates.
+`workers = "auto"` and `rxThreads = "auto"` split the machine's cores between
+worker processes and the rxode2 threads each of them uses, so the call adapts to
+whatever hardware it runs on rather than assuming a fixed core count -- see the
+[main vignette's section on parallel execution](runBootstrap.html#9-parallel-execution)
+for the full argument reference and how to control `workers` and `rxThreads`
+explicitly.
+
+```{r bootstrap, message = FALSE}
+boot_result <- withr::with_tempdir({
+  runBootstrap(
+    fit,
+    nboot     = 15,
+    restart   = TRUE,
+    workers   = "auto",
+    rxThreads = "auto"
+  )
+})
+```
+
+```{r boot-summary}
+boot_result$summary[, c(
+  "Estimate", "Back-transformed",
+  "Bootstrap CI Lower", "Bootstrap CI Upper",
+  "Bootstrap %RSE"
+)]
+```
+
+Fifteen replicates is enough to demonstrate that the pipeline runs correctly on a
+realistic, multi-compartment PD model, but it is far too few for production
+inference -- the confidence intervals above are wide and unstable. See
+[Choosing `nboot` and `stdErrType`](runBootstrap.html#choosing-nboot-and-stderrtype)
+in the main vignette before using bootstrap results from a real analysis.
+
+---
+
+## References
+
+Friberg, L.E., Henningsson, A., Maas, H., Nguyen, L., & Karlsson, M.O. (2002). Model
+of chemotherapy-induced myelosuppression with parameter consistency across drugs.
+*Journal of Clinical Oncology*, 20(24), 4713-4721.
+
+Efron, B. & Tibshirani, R.J. (1993). *An Introduction to the Bootstrap*. Chapman &
+Hall.
