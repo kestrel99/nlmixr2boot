@@ -1027,7 +1027,7 @@ withr::with_tempdir({
 
     expect_named(
       res,
-      c("seed", "results", "summary", "model", "outputDir", "timestamp")
+      c("seed", "results", "summary", "model", "outputDir", "timestamp", "plotData")
     )
 
     lapply(

@@ -704,9 +704,14 @@ addConfboundsToVar <- function(var, confLower, confUpper, sigdig = 3) {
 #'   calculated with `nSampIndiv`
 #' @param ci Confidence interval level to calculate.  Default is 0.95
 #'   for a 95 percent confidence interval
-#' @param plotHist A boolean indicating if a histogram plot to assess
-#'   how well the bootstrap is doing.  By default this is turned off
-#'   (`FALSE`)
+#' @param plotHist logical; if `TRUE`, also compute the data for the
+#'   \eqn{\Delta}OFV diagnostic drawn by [bootstrapPlot()]: the objective
+#'   function of the original data is evaluated (`est = "posthoc"`) at each
+#'   successful replicate's estimates and compared with its value at the
+#'   original estimates.  The evaluations are cached in a `posthoc_cache/`
+#'   subdirectory of `outputDir`, so they are not repeated when the run is
+#'   resumed or extended.  Default `FALSE`; [bootstrapPlot()] computes the
+#'   same data on demand if it is missing.
 #' @param outputDir character; path of the subdirectory used to store all
 #'   bootstrap cache files and output tables.  When \code{NULL} (default), the
 #'   name is derived automatically as \code{<fitName>_boot_<N>} where \code{N}
@@ -723,7 +728,9 @@ addConfboundsToVar <- function(var, confLower, confUpper, sigdig = 3) {
 #'   \code{summary} (augmented \code{parFixedDf}), \code{omegaSummary},
 #'   \code{covMatrix}, \code{corMatrix}, \code{bias} (list with
 #'   \code{parFixed} and \code{omega} elements), \code{nboot}, \code{ci},
-#'   \code{outputDir}, and \code{timestamp}.  When there are enough
+#'   \code{outputDir}, \code{fitName}, \code{timestamp} and, when
+#'   \code{plotHist = TRUE}, \code{plotData} (the data drawn by
+#'   [bootstrapPlot()]).  When there are enough
 #'   replicates for a well-conditioned covariance estimate relative to the
 #'   number of estimated parameters, the combined bootstrap covariance is
 #'   also registered under \code{fit$env$covList[["boot<nboot>"]]} so
@@ -782,6 +789,9 @@ addConfboundsToVar <- function(var, confLower, confUpper, sigdig = 3) {
 #'   \item{\code{outputDir}}{Character: absolute path to the output directory
 #'     containing all cache files and result tables.}
 #'   \item{\code{timestamp}}{POSIXct: date-time when the function returned.}
+#'   \item{\code{plotData}}{List with the \eqn{\Delta}OFV diagnostic data
+#'     used by [bootstrapPlot()] when \code{plotHist = TRUE}, otherwise
+#'     \code{NULL}.}
 #' }
 #' When \code{updateFit = TRUE}, the same bootstrap results are also attached to
 #' the original \code{fit} object as \code{fit$bootstrap}.
@@ -964,6 +974,19 @@ runBootstrap <- function(
 
   abs_output_dir <- normalizePath(resBootstrap$outputDir, mustWork = FALSE)
 
+  # -- Optional Delta-OFV diagnostic data for bootstrapPlot() -----------------
+  plotData <- NULL
+  if (isTRUE(plotHist)) {
+    plotData <- .bootstrapDeltaOfvData(
+      fit,
+      fitKeys = resBootstrap$fitKeys,
+      outputDir = resBootstrap$outputDir,
+      nboot = nboot,
+      workers = workers,
+      rxThreads = rxThreads
+    )
+  }
+
   # -- Optionally attach results to the original fit object -------------------
   # A single new $bootstrap slot is added; no pre-existing slot is modified.
   if (updateFit) {
@@ -988,7 +1011,9 @@ runBootstrap <- function(
         nboot = nboot,
         ci = ci,
         outputDir = abs_output_dir,
-        timestamp = Sys.time()
+        fitName = fitName,
+        timestamp = Sys.time(),
+        plotData = plotData
       ),
       envir = fit$env
     )
@@ -1018,7 +1043,8 @@ runBootstrap <- function(
     summary = summaryDf,
     model = fitName,
     outputDir = abs_output_dir,
-    timestamp = Sys.time()
+    timestamp = Sys.time(),
+    plotData = plotData
   )
 }
 
@@ -1390,8 +1416,16 @@ modelBootstrap <- function(
     rawResults = raw_results,
     outputDir = output_dir,
     seed = master_seed,
-    nSampIndiv = nSampIndiv
+    nSampIndiv = nSampIndiv,
+    fitKeys = .bootstrapSuccessfulKeys(fit_records, all_keys)
   )
+}
+
+# Replicate keys (character) of the successfully fitted replicates, in the
+# same order as `.bootstrapSuccessfulValues()` returns their values.
+.bootstrapSuccessfulKeys <- function(records, keys) {
+  ok <- vapply(records, function(record) isTRUE(record$success), logical(1))
+  keys[ok]
 }
 
 #' Get the nlmixr2 method used for fitting the model
@@ -1731,11 +1765,237 @@ assignToEnv <- function(namedVars, fitobject) {
   })
 }
 
+# -- Delta-OFV diagnostic -----------------------------------------------------
+
+# Objective function of the original data at the estimates in `ui`, with no
+# estimation (EBEs only).  The control must be a plain list: est = "posthoc"
+# defaults to interaction = FALSE (FOCE) and drops the `interaction` of a
+# foceiControl() object, so it is passed explicitly.
+.bootstrapPosthocObjf <- function(ui, data, interaction = 1L) {
+  .fit <- suppressMessages(suppressWarnings(nlmixr2est::nlmixr2(
+    ui,
+    data = data,
+    est = "posthoc",
+    control = list(
+      interaction = interaction,
+      calcTables = FALSE,
+      print = 0L,
+      compress = FALSE
+    )
+  )))
+  as.numeric(.fit$objf)
+}
+
+# Interaction setting matching the fit's objective function: the fit's own for
+# FOCE-type fits, FOCEi (1) for methods without one (e.g. SAEM).
+.bootstrapInteraction <- function(fit) {
+  interaction <- fit$control$interaction
+  if (is.null(interaction) || length(interaction) != 1L || is.na(interaction)) {
+    return(1L)
+  }
+  as.integer(interaction)
+}
+
+# Successful replicate keys (1..nboot) recorded in a run directory's fit cache.
+.bootstrapCachedFitKeys <- function(outputDir, nboot) {
+  fit_cache <- nlmixr2utils::taskCache(outputDir, "fits")
+  keys <- intersect(as.character(seq_len(nboot)), fit_cache$keys())
+  keys[vapply(
+    keys,
+    function(key) isTRUE(fit_cache$get(key)$success),
+    logical(1)
+  )]
+}
+
+# Compute (or load from the run directory's posthoc cache) the Delta-OFV of
+# each successful replicate's estimates on the original data, and assemble the
+# data drawn by bootstrapPlot().
+.bootstrapDeltaOfvData <- function(
+  fit,
+  fitKeys,
+  outputDir,
+  nboot,
+  workers = NULL,
+  rxThreads = NULL
+) {
+  if (length(fitKeys) == 0L) {
+    cli::cli_abort(
+      "No successful bootstrap replicates to compute the \u0394 objective function from."
+    )
+  }
+  origData <- nlme::getData(fit)
+  interaction <- .bootstrapInteraction(fit)
+  fit_cache <- nlmixr2utils::taskCache(outputDir, "fits")
+  posthoc_cache <- nlmixr2utils::taskCache(outputDir, "posthoc")
+
+  # Reference: the original estimates evaluated in the same way, so that the
+  # differences do not depend on how the original fit's OFV was computed
+  # (e.g. a SAEM fit).
+  if (!posthoc_cache$has("reference")) {
+    posthoc_cache$put(
+      "reference",
+      .bootstrapPosthocObjf(fit$finalUiEnv, origData, interaction)
+    )
+  }
+
+  pending <- setdiff(fitKeys, posthoc_cache$keys())
+  if (length(pending) > 0L) {
+    cli::cli_inform(c(
+      "i" = "Evaluating the original data at {length(pending)} replicate estimate{?s} (\u0394 objective function)"
+    ))
+    effective_rx_threads <- nlmixr2utils::resolveRxThreads(workers, rxThreads)
+    nlmixr2utils::.withWorkerPlan(workers, rxThreads = effective_rx_threads, {
+      nlmixr2utils::.plap(
+        pending,
+        function(key) {
+          rep_fit <- fit_cache$get(key)$value
+          objf <- tryCatch(
+            .bootstrapPosthocObjf(rep_fit$finalUiEnv, origData, interaction),
+            error = function(e) NA_real_
+          )
+          posthoc_cache$put(key, objf)
+          invisible(NULL)
+        },
+        rxThreads = effective_rx_threads,
+        .label = function(key) paste0("\u0394 objective function ", key)
+      )
+    })
+  }
+
+  ref <- posthoc_cache$get("reference")
+  delta <- vapply(fitKeys, function(key) posthoc_cache$get(key), numeric(1)) - ref
+  nFailed <- sum(is.na(delta))
+  delta <- delta[!is.na(delta)]
+  if (nFailed > 0L) {
+    cli::cli_warn(
+      "The original data could not be evaluated at {nFailed} replicate estimate{?s}; {?it is/they are} omitted from the \u0394 objective function plot."
+    )
+  }
+  nNegative <- sum(delta < -0.1)
+  if (nNegative > 0L) {
+    cli::cli_warn(c(
+      "!" = "{nNegative} replicate estimate{?s} fit{?s/} the original data better than the original estimates (\u0394 objective function < -0.1).",
+      "i" = "The original fit may not have reached the minimum; the plot uses absolute values."
+    ))
+  }
+  .bootstrapPlotData(delta, nPar = sum(!fit$iniDf$fix), nboot = nboot, outputDir = outputDir)
+}
+
+# Assemble the curves drawn by bootstrapPlot() from the Delta-OFV values.
+.bootstrapPlotData <- function(delta, nPar, nboot, outputDir) {
+  .deltaO <- sort(abs(delta))
+  .deltaN <- length(.deltaO)
+  .refQ <- seq(0, 0.99, 0.01)
+  .levels <- c("Reference distribution", "\u0394 objective function")
+  .chisq <- rbind(
+    data.frame(
+      deltaofv = stats::qchisq(.refQ, df = nPar),
+      quantiles = .refQ,
+      Distribution = 1L
+    ),
+    data.frame(
+      deltaofv = .deltaO,
+      quantiles = seq_len(.deltaN) / .deltaN,
+      Distribution = 2L
+    )
+  )
+  .chisq$Distribution <- factor(.chisq$Distribution, c(1L, 2L), .levels)
+  .df2 <- round(mean(.deltaO))
+  .delta70 <- if (.deltaN > 1L) {
+    stats::approx(seq_len(.deltaN) / .deltaN, .deltaO, xout = 0.7, rule = 2)$y
+  } else {
+    .deltaO
+  }
+  .dfD <- data.frame(
+    label = paste(c("df\u2248", "df="), c(.df2, nPar)),
+    Distribution = factor(c(2L, 1L), c(1L, 2L), .levels),
+    quantiles = 0.7,
+    deltaofv = c(.delta70, stats::qchisq(0.7, df = nPar))
+  )
+  list(
+    chisq = .chisq,
+    dfD = .dfD,
+    deltaN = .deltaN,
+    df2 = .df2,
+    nPar = nPar,
+    nboot = nboot,
+    outputDir = normalizePath(outputDir, mustWork = FALSE)
+  )
+}
+
+.bootstrapPlotGg <- function(plotData) {
+  .caption <- "\u0394 objective function curve should be on or below the reference distribution curve"
+  .plot <- ggplot2::ggplot(
+    plotData$chisq,
+    ggplot2::aes(.data$quantiles, .data$deltaofv, color = .data$Distribution)
+  ) +
+    ggplot2::geom_line() +
+    ggplot2::geom_text(
+      data = plotData$dfD,
+      ggplot2::aes(label = .data$label),
+      hjust = 0
+    ) +
+    ggplot2::ylab("\u0394 objective function") +
+    ggplot2::xlab("Distribution quantiles") +
+    ggplot2::scale_color_manual(values = c("red", "blue")) +
+    rxode2::rxTheme() +
+    ggplot2::theme(legend.position = "bottom", legend.box = "horizontal")
+
+  if (requireNamespace("ggtext", quietly = TRUE)) {
+    .plot +
+      ggplot2::theme(
+        plot.title = ggtext::element_markdown(),
+        legend.position = "none"
+      ) +
+      ggplot2::labs(
+        title = paste0(
+          'Bootstrap <span style="color:blue;">\u0394 objective function (',
+          plotData$deltaN,
+          " models, df\u2248",
+          plotData$df2,
+          ')</span> vs <span style="color:red;">reference \u03C7\u00B2(df=',
+          plotData$nPar,
+          ")</span>"
+        ),
+        caption = .caption
+      )
+  } else {
+    .plot +
+      ggplot2::labs(
+        title = paste0(
+          "Bootstrap \u0394 objective function (",
+          plotData$deltaN,
+          " models, df\u2248",
+          plotData$df2,
+          ") vs reference \u03C7\u00B2(df=",
+          plotData$nPar,
+          ")"
+        ),
+        caption = .caption
+      )
+  }
+}
+
 #' @title Produce delta objective function for bootstrap
 #'
-#' @param x fit object
-#' @param ... other parameters
-#' @return Fit traceplot or nothing.
+#' @description
+#' Plots the distribution of the \eqn{\Delta}OFV obtained by evaluating the
+#' objective function of the original data at each bootstrap replicate's
+#' estimates, against a \eqn{\chi^2} distribution with degrees of freedom equal
+#' to the number of estimated parameters (Niebecker & Karlsson 2013). The
+#' \eqn{\Delta}OFV curve should lie on or below the reference curve.
+#'
+#' The data are computed by `runBootstrap(plotHist = TRUE)`. For a fit that has
+#' been through `runBootstrap()` without it, they are computed here from the
+#' fits cached in the bootstrap run directory, and stored in
+#' `fit$bootstrap$plotData`; no replicate is refitted.
+#'
+#' @param x A fit that has been through [runBootstrap()], or the list returned
+#'   by `runBootstrap(plotHist = TRUE)`.
+#' @param workers,rxThreads Passed on when the \eqn{\Delta}OFV values have to
+#'   be computed; see [runBootstrap()].
+#' @param ... Not used.
+#' @return A ggplot object.
 #' @author Vipul Mann,  Matthew L. Fidler
 #' @references
 #' R Niebecker,  MO Karlsson. (2013)
@@ -1750,81 +2010,46 @@ bootstrapPlot <- function(x, ...) {
 #' @rdname bootstrapPlot
 #' @export
 #' @importFrom ggplot2 .data
-bootstrapPlot.nlmixr2FitCore <- function(x, ...) {
-  if (inherits(x, "nlmixr2FitCore")) {
-    if (exists("bootSummary", x$env) && (!exists(".bootPlotData", x$env))) {
-      runBootstrap(x, x$bootSummary$nboot, plotHist = TRUE)
-    }
-    if (exists(".bootPlotData", x$env)) {
-      if (x$bootSummary$nboot != x$env$.bootPlotData$deltaN) {
-        runBootstrap(
-          x,
-          x$bootSummary$nboot,
-          plotHist = TRUE
-        )
-      }
-      .chisq <- x$env$.bootPlotData$chisq
-      .dfD <- x$env$.bootPlotData$dfD
-      .deltaN <- x$env$.bootPlotData$deltaN
-      .df2 <- x$env$.bootPlotData$df2
-      .plot <- ggplot2::ggplot(
-        .chisq,
-        ggplot2::aes(
-          .data$quantiles,
-          .data$deltaofv,
-          color = .data$Distribution
-        )
-      ) +
-        ggplot2::geom_line() +
-        ggplot2::ylab("\u0394 objective function") +
-        ggplot2::geom_text(
-          data = .dfD,
-          ggplot2::aes(label = .data$label),
-          hjust = 0
-        ) +
-        ggplot2::xlab("Distribution quantiles") +
-        ggplot2::scale_color_manual(values = c("red", "blue")) +
-        rxode2::rxTheme() +
-        ggplot2::theme(legend.position = "bottom", legend.box = "horizontal")
-
-      if (requireNamespace("ggtext", quietly = TRUE)) {
-        .plot <- .plot +
-          ggplot2::theme(
-            plot.title = ggtext::element_markdown(),
-            legend.position = "none"
-          ) +
-          ggplot2::labs(
-            title = paste0(
-              'Bootstrap <span style="color:blue; opacity: 0.2;">\u0394 objective function (',
-              .deltaN,
-              " models, df\u2248",
-              .df2,
-              ')</span> vs <span style="color:red; opacity: 0.2;">reference \u03C7\u00B2(df=', # nolint: line_length_linter.
-              length(x$ini$est),
-              ")</style>"
-            ),
-            caption = "\u0394 objective function curve should be on or below the reference distribution curve"
-          )
-      } else {
-        .plot <- ggplot2::labs(
-          title = paste0(
-            "Distribution of \u0394 objective function values for ",
-            .deltaN,
-            " df=",
-            .df2,
-            " models"
-          ),
-          caption = "\u0394 objective function curve should be on or below the reference distribution curve"
-        )
-      }
-      .plot
-    } else {
-      stop(
-        "this nlmixr2 object does not include boostrap distribution statics for comparison",
-        call. = FALSE
-      )
-    }
-  } else {
-    stop("this is not a nlmixr2 object", call. = FALSE)
+bootstrapPlot.nlmixr2FitCore <- function(x, ..., workers = NULL, rxThreads = NULL) {
+  boot <- x$bootstrap
+  if (is.null(boot)) {
+    cli::cli_abort(c(
+      "This fit has no bootstrap results.",
+      "i" = "Run {.code runBootstrap(fit)} first."
+    ))
   }
+  plotData <- boot$plotData
+  current <- !is.null(plotData) &&
+    identical(plotData$nboot, boot$nboot) &&
+    identical(plotData$outputDir, normalizePath(boot$outputDir, mustWork = FALSE))
+  if (!current) {
+    if (!dir.exists(boot$outputDir)) {
+      cli::cli_abort(c(
+        "The bootstrap run directory {.path {boot$outputDir}} no longer exists.",
+        "i" = "Rerun {.code runBootstrap(fit, plotHist = TRUE)}."
+      ))
+    }
+    plotData <- .bootstrapDeltaOfvData(
+      x,
+      fitKeys = .bootstrapCachedFitKeys(boot$outputDir, boot$nboot),
+      outputDir = boot$outputDir,
+      nboot = boot$nboot,
+      workers = workers,
+      rxThreads = rxThreads
+    )
+    boot$plotData <- plotData
+    assign("bootstrap", boot, envir = x$env)
+  }
+  .bootstrapPlotGg(plotData)
+}
+
+#' @rdname bootstrapPlot
+#' @export
+bootstrapPlot.default <- function(x, ...) {
+  if (is.list(x) && !is.null(x$plotData)) {
+    return(.bootstrapPlotGg(x$plotData))
+  }
+  cli::cli_abort(c(
+    "{.fn bootstrapPlot} needs a fit that has been through {.fn runBootstrap}, or the result of {.code runBootstrap(plotHist = TRUE)}."
+  ))
 }

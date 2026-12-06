@@ -320,6 +320,15 @@ consistently exceeds the reference suggests the bootstrap may be underpowered.  
 plot is most useful after a larger production bootstrap, when you want to check
 whether the replicate count was sufficient for the model complexity.
 
+The ΔOFV values come from evaluating the original data at each replicate's
+estimates (`est = "posthoc"`, without re-estimation). Pass `plotHist = TRUE` to
+`runBootstrap()` to compute them with the run, or call `bootstrapPlot(fit)`
+afterwards to compute them from the cached fits:
+
+```r
+bootstrapPlot(fit)
+```
+
 ---
 
 ## Output files

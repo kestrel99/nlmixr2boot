@@ -1,3 +1,31 @@
+# nlmixr2boot (development version)
+
+* `bootstrapPlot()` now works after `runBootstrap()`. It previously looked
+  for the `bootSummary` object left by `nlmixr2extra::bootstrapFit()`, which
+  `runBootstrap()` does not create, and always stopped with "this nlmixr2
+  object does not include boostrap distribution statics". The ΔOFV data are
+  computed from the fits cached in the run directory (no replicate is
+  refitted) and stored in `fit$bootstrap$plotData`.
+* `runBootstrap(plotHist = TRUE)` now computes the ΔOFV diagnostic data; the
+  argument was previously accepted but ignored. The data are returned as
+  `plotData` and stored in `fit$bootstrap$plotData`, and the per-replicate
+  objective function evaluations are cached in `posthoc_cache/` so they are
+  not repeated when a run is resumed or extended. `bootstrapPlot()` also
+  accepts the list returned by `runBootstrap(plotHist = TRUE)`.
+* The ΔOFV values are now computed on the same objective function as the
+  original fit. `est = "posthoc"` defaults to FOCE (`interaction = FALSE`),
+  so for models with proportional or combined residual error the values were
+  shifted relative to a FOCEi fit; the fit's own `interaction` setting
+  (FOCEi for methods without one, such as SAEM) is now passed explicitly,
+  and the reference is evaluated the same way. A warning is given when
+  replicate estimates fit the original data better than the original
+  estimates.
+* The reference χ² distribution uses the number of estimated parameters
+  (fixed parameters are no longer counted).
+* Without the ggtext package, `bootstrapPlot()` returned only the plot
+  labels instead of the plot; the title markup is also corrected.
+* `fit$bootstrap` gains a `fitName` element.
+
 # nlmixr2boot 0.4
 
 * `runBootstrap()` (and `modelBootstrap()`) gained an `rxThreads` argument

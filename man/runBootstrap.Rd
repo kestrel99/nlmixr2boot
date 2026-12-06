@@ -55,9 +55,14 @@ probability of each subject is the same}
 \item{restart}{a boolean that indicates if a previous session has
 to be restarted; default value is FALSE}
 
-\item{plotHist}{A boolean indicating if a histogram plot to assess
-how well the bootstrap is doing.  By default this is turned off
-(\code{FALSE})}
+\item{plotHist}{logical; if \code{TRUE}, also compute the data for the
+\eqn{\Delta}OFV diagnostic drawn by \code{\link[=bootstrapPlot]{bootstrapPlot()}}: the objective
+function of the original data is evaluated (\code{est = "posthoc"}) at each
+successful replicate's estimates and compared with its value at the
+original estimates.  The evaluations are cached in a \verb{posthoc_cache/}
+subdirectory of \code{outputDir}, so they are not repeated when the run is
+resumed or extended.  Default \code{FALSE}; \code{\link[=bootstrapPlot]{bootstrapPlot()}} computes the
+same data on demand if it is missing.}
 
 \item{fitName}{Optional fit label used for automatic output-directory names
 and canonical raw-results metadata. When \code{NULL} (default), the label is
@@ -79,7 +84,9 @@ list element without modifying any pre-existing slots.  The list contains:
 \code{summary} (augmented \code{parFixedDf}), \code{omegaSummary},
 \code{covMatrix}, \code{corMatrix}, \code{bias} (list with
 \code{parFixed} and \code{omega} elements), \code{nboot}, \code{ci},
-\code{outputDir}, and \code{timestamp}.  When there are enough
+\code{outputDir}, \code{fitName}, \code{timestamp} and, when
+\code{plotHist = TRUE}, \code{plotData} (the data drawn by
+\code{\link[=bootstrapPlot]{bootstrapPlot()}}).  When there are enough
 replicates for a well-conditioned covariance estimate relative to the
 number of estimated parameters, the combined bootstrap covariance is
 also registered under \code{fit$env$covList[["boot<nboot>"]]} so
@@ -137,6 +144,9 @@ with columns \code{Bootstrap Estimate}, \code{Bootstrap SE},
 \item{\code{outputDir}}{Character: absolute path to the output directory
 containing all cache files and result tables.}
 \item{\code{timestamp}}{POSIXct: date-time when the function returned.}
+\item{\code{plotData}}{List with the \eqn{\Delta}OFV diagnostic data
+used by \code{\link[=bootstrapPlot]{bootstrapPlot()}} when \code{plotHist = TRUE}, otherwise
+\code{NULL}.}
 }
 When \code{updateFit = TRUE}, the same bootstrap results are also attached to
 the original \code{fit} object as \code{fit$bootstrap}.

@@ -3,22 +3,38 @@
 \name{bootstrapPlot}
 \alias{bootstrapPlot}
 \alias{bootstrapPlot.nlmixr2FitCore}
+\alias{bootstrapPlot.default}
 \title{Produce delta objective function for bootstrap}
 \usage{
 bootstrapPlot(x, ...)
 
-\method{bootstrapPlot}{nlmixr2FitCore}(x, ...)
+\method{bootstrapPlot}{nlmixr2FitCore}(x, ..., workers = NULL, rxThreads = NULL)
+
+\method{bootstrapPlot}{default}(x, ...)
 }
 \arguments{
-\item{x}{fit object}
+\item{x}{A fit that has been through \code{\link[=runBootstrap]{runBootstrap()}}, or the list returned
+by \code{runBootstrap(plotHist = TRUE)}.}
 
-\item{...}{other parameters}
+\item{...}{Not used.}
+
+\item{workers, rxThreads}{Passed on when the \eqn{\Delta}OFV values have to
+be computed; see \code{\link[=runBootstrap]{runBootstrap()}}.}
 }
 \value{
-Fit traceplot or nothing.
+A ggplot object.
 }
 \description{
-Produce delta objective function for bootstrap
+Plots the distribution of the \eqn{\Delta}OFV obtained by evaluating the
+objective function of the original data at each bootstrap replicate's
+estimates, against a \eqn{\chi^2} distribution with degrees of freedom equal
+to the number of estimated parameters (Niebecker & Karlsson 2013). The
+\eqn{\Delta}OFV curve should lie on or below the reference curve.
+
+The data are computed by \code{runBootstrap(plotHist = TRUE)}. For a fit that has
+been through \code{runBootstrap()} without it, they are computed here from the
+fits cached in the bootstrap run directory, and stored in
+\code{fit$bootstrap$plotData}; no replicate is refitted.
 }
 \references{
 R Niebecker,  MO Karlsson. (2013)
