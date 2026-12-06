@@ -742,8 +742,8 @@ addConfboundsToVar <- function(var, confLower, confUpper, sigdig = 3) {
 #'
 #' @param returnType this describes the return type
 #'
-#' - `model` this is the default and returns an updated model boostrapped
-#'   confidence intervals and standard errors updated in the estimates.
+#' - `model` this is the default and returns the bootstrap results, with
+#'   bootstrapped confidence intervals and standard errors.
 #'
 #' - `fitList` this returns the list of the full fits from the bootstrap.
 #'

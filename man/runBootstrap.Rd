@@ -98,8 +98,8 @@ skipped with an informational message rather than failing the run. Set
 
 \item{returnType}{this describes the return type
 \itemize{
-\item \code{model} this is the default and returns an updated model boostrapped
-confidence intervals and standard errors updated in the estimates.
+\item \code{model} this is the default and returns the bootstrap results, with
+bootstrapped confidence intervals and standard errors.
 \item \code{fitList} this returns the list of the full fits from the bootstrap.
 \item \code{modelList} this returns the model list (which abbreviates the
 parameters and messages) used for the bootstrap summary
